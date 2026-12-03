@@ -88,6 +88,39 @@ check('…and back on', await pg.evaluate(() => document.body.classList.contains
 const perf = await pg.evaluate((p) => { const A = window.WQ_API; const d = A.newDocModel('ar'); let h = ''; for (let i = 1; i <= 2400; i++) h += '<p dir="auto">' + p + '</p>'; d.content.html = h; A.loadDocIntoEditor(d); const t0 = performance.now(); A.layoutPages(); return { ms: Math.round(performance.now() - t0), pages: A.VP().pages }; }, PARA);
 check('Long document (~200 pages) laid out fast', perf.ms < 400 && perf.pages > 150, JSON.stringify(perf));
 
+// 0.12.1: الحواشي تحت صفحتها وقت الكتابة
+const FNDOC = async (restart) => pg.evaluate((rs) => { const A = window.WQ_API; const d = A.newDocModel('ar'); let h = '<h1 dir="auto">الفصل الأول</h1>'; d.footnotes = {}; d.settings.fnRestart = rs;
+  for (let i = 1; i <= 30; i++) { const id = 'f' + i; d.footnotes[id] = { refId: '', page: '', text: 'حاشية رقم ' + i + (i % 4 === 0 ? ' وهي حاشية أطول قليلاً لنرى كيف تأخذ أكثر من سطر في أسفل الصفحة ومعها مساحتها المحجوزة.' : '') };
+    h += '<p dir="auto">فقرة ' + i + ' فيها كلام كثير لنملأ الصفحة ونرى توزيع الحواشي على الصفحات المنفصلة وقت الكتابة<sup class="wq-fn" data-fn="' + id + '" contenteditable="false">*</sup> ثم يكمل الكلام بعد الحاشية.</p>'; }
+  d.content.html = h; A.loadDocIntoEditor(d); A.layoutPages(); }, restart);
+const fnAudit = () => pg.evaluate(() => { const V = window.WQ_API.VP(); const s = document.querySelector('#sheet'), sr = s.getBoundingClientRect(), z = sr.width / s.offsetWidth;
+  const pk = (e) => Math.floor(((e.getBoundingClientRect().top - sr.top) / z) / V.P);
+  const mism = []; document.querySelectorAll('#page .wq-fn').forEach((m) => { const it = document.querySelector('#vpFns .fn-item[data-fn="' + m.dataset.fn + '"]'); if (!it) mism.push([m.dataset.fn, 'missing']); else if (pk(m) !== pk(it)) mism.push([m.dataset.fn, pk(m), pk(it)]); });
+  const boxes = [...document.querySelectorAll('#vpFns .vp-fns')].map((b) => ({ k: pk(b), top: (b.getBoundingClientRect().top - sr.top) / z }));
+  const ov = []; document.querySelectorAll('#page > *').forEach((b) => { const k = pk(b), bt = (b.getBoundingClientRect().bottom - sr.top) / z, bx = boxes.find((x) => x.k === k); if (bx && bt > bx.top + 1) ov.push([b.textContent.slice(0, 10), Math.round(bt), Math.round(bx.top)]); });
+  return { mism, ov, boxes: boxes.length, pages: V.pages, zoneHidden: getComputedStyle(document.querySelector('#fnZone')).display === 'none',
+    labels: [...document.querySelectorAll('#vpFns .vp-fns')].map((b) => b.querySelector('.fn-num').textContent) }; });
+await FNDOC(false); await pg.waitForTimeout(300);
+let fa = await fnAudit();
+check('Footnotes sit under their own page while writing', fa.mism.length === 0 && fa.boxes >= 3, JSON.stringify(fa.mism.slice(0, 3)) + ' boxes ' + fa.boxes);
+check('Text never runs into the footnote area', fa.ov.length === 0, JSON.stringify(fa.ov.slice(0, 2)));
+check('End-of-document footnote zone hidden in separate-pages mode', fa.zoneHidden);
+check('Continuous numbering across pages', fa.labels[1] !== '(١)', JSON.stringify(fa.labels));
+await pg.focus('#page'); await pg.evaluate(() => { const p = document.querySelectorAll('#page p')[2]; const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); });
+for (let i = 0; i < 5; i++) await pg.keyboard.press('Enter');
+await pg.waitForTimeout(500);
+fa = await fnAudit();
+check('After pressing Enter: footnotes follow their paragraphs', fa.mism.length === 0 && fa.ov.length === 0, JSON.stringify(fa.mism.slice(0, 3)));
+const clickFn = await pg.evaluate(() => { const it = document.querySelector('#vpFns .fn-item'); it.click(); const ok = !!document.querySelector('.modal'); document.querySelector('#modalRoot').innerHTML = ''; return ok; });
+check('Clicking a page footnote opens it for editing', clickFn);
+await FNDOC(true); await pg.waitForTimeout(300);
+fa = await fnAudit();
+check('Restart-each-page numbering: every page box starts at (١)', fa.labels.every((l) => l === '(١)') && fa.mism.length === 0, JSON.stringify(fa.labels));
+const pvf = await pg.evaluate(() => { const A = window.WQ_API; A.paginate(); const ok = [...document.querySelectorAll('.pv-page')].every((p) => p.querySelectorAll('.pv-body .wq-fn').length === p.querySelectorAll('.pv-fns .fn-item').length); const n = document.querySelectorAll('.pv-fns .fn-item').length; return { ok, n }; });
+check('Print/PDF pages: each page carries its own footnotes', pvf.ok && pvf.n === 30, JSON.stringify(pvf));
+const pdf = await pg.evaluate(async () => { const b = await window.WQ_API.exportPDF(); return b && b.size > 1000; });
+check('PDF export works with page footnotes', !!pdf);
+
 check('No page errors', errs.length === 0, errs.join(' | '));
 console.log(results.filter(Boolean).length + '/' + results.length + ' passed');
 await browser.close();
